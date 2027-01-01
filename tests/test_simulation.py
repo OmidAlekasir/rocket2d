@@ -159,6 +159,32 @@ class RocketSimulationTests(unittest.TestCase):
         self.assertEqual(sim.phase, "CRASHED")
         self.assertFalse(sim.recovery_success)
 
+    def test_touchdown_on_pad_stops_at_elevated_deck(self):
+        sim = RocketSimulation()
+        sim.set_sites(0.0, 500.0)
+        sim.launch()
+        sim.phase = "AUTO LANDING"
+        sim.rocket.fuel = 0.0
+        sim.elapsed = 0.03
+        sim.rocket.x = sim.landing_pad_x
+        sim.rocket.y = (
+            sim.body_half_height(sim.rocket.angle)
+            + sim.PAD_DECK_HEIGHT
+            + 0.01
+        )
+        sim.rocket.vx = sim.GROUND_ROTATION_SPEED
+        sim.rocket.vy = -2.0
+
+        sim.step(0.01)
+
+        self.assertEqual(sim.phase, "LANDED")
+        self.assertAlmostEqual(sim.touchdown_surface_height, sim.PAD_DECK_HEIGHT)
+        self.assertAlmostEqual(
+            sim.rocket.y,
+            sim.body_half_height(sim.rocket.angle) + sim.PAD_DECK_HEIGHT,
+        )
+        self.assertAlmostEqual(sim.altitude, sim.PAD_DECK_HEIGHT)
+
     def test_ascent_target_has_a_validated_range(self):
         sim = RocketSimulation()
         sim.set_ascent_target_altitude(25_000.0)

@@ -111,6 +111,7 @@ class RocketSimulation:
     PITCH_DAMPING_COEFFICIENT = 5.0
 
     PAD_RADIUS = 40.0
+    PAD_DECK_HEIGHT = 2.0
     SAFE_TOUCHDOWN_SPEED = 8.0
     SAFE_TOUCHDOWN_HORIZONTAL_SPEED = 5.0
     SAFE_TOUCHDOWN_ANGLE = math.radians(8.0)
@@ -142,6 +143,7 @@ class RocketSimulation:
         self.touchdown_vy: float | None = None
         self.touchdown_angle: float | None = None
         self.touchdown_angular_rate: float | None = None
+        self.touchdown_surface_height: float | None = None
         self.trail: list[tuple[float, float]] = []
         self._trail_time = 0.0
         self._reset_controllers()
@@ -279,6 +281,7 @@ class RocketSimulation:
         self.touchdown_vy = None
         self.touchdown_angle = None
         self.touchdown_angular_rate = None
+        self.touchdown_surface_height = None
         self.trail = [(self.launch_x, 0.0)]
         self._trail_time = 0.0
         if skip_ascent:
@@ -426,12 +429,20 @@ class RocketSimulation:
             rocket.throttle = 0.0
             rocket.nozzle_command = 0.0
             self.message = "Propellant depleted. Automatic controller cannot produce thrust."
-        if rocket.y <= self.body_half_height(rocket.angle) and self.elapsed > 0.02:
+        surface_height = self._surface_height_at(rocket.x)
+        if (
+            rocket.y
+            <= self.body_half_height(rocket.angle) + surface_height
+            and rocket.vy < 0.0
+            and self.elapsed > 0.02
+        ):
             self._touchdown()
 
     def _touchdown(self) -> None:
         rocket = self.rocket
-        rocket.y = self.body_half_height(rocket.angle)
+        surface_height = self._surface_height_at(rocket.x)
+        rocket.y = self.body_half_height(rocket.angle) + surface_height
+        self.touchdown_surface_height = surface_height
         rocket.throttle = 0.0
         rocket.nozzle_command = 0.0
         self.touchdown_x = rocket.x
@@ -524,6 +535,12 @@ class RocketSimulation:
             else 0.0
         )
         rocket.nozzle_command = 0.0
+
+    def _surface_height_at(self, x: float) -> float:
+        pad_positions = (self.launch_pad_x, self.landing_pad_x)
+        if any(abs(x - pad_x) <= self.PAD_RADIUS for pad_x in pad_positions):
+            return self.PAD_DECK_HEIGHT
+        return 0.0
 
     @classmethod
     def atmosphere(cls, altitude: float) -> tuple[float, float]:

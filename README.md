@@ -6,6 +6,12 @@ flight, Earth-rotating launch/landing pads, and a live flight-instruments
 sidebar. It is a controller-development sandbox, not a flight-certified
 vehicle model.
 
+## Screenshots
+
+| Starting point | Mid-flight |
+| --- | --- |
+| ![Simulation at the starting point](screenshots/starting-point.png) | ![Rocket ascending mid-flight](screenshots/rocket-midflight.png) |
+
 ## Run
 
 ```powershell
@@ -41,10 +47,11 @@ python -B -m unittest discover -s tests -v
 - **Sim Rate**: change simulation speed from 0.25x to 10x.
 
 The right-side instruments show available-thrust fraction, remaining fuel,
-and a circular attitude indicator. Its center-to-tip line follows the booster
-body axis; the dashed vertical line is the upright reference. The left HUD
-reports horizontal speed relative to the rotating surface. Pads drift
-eastward during flight, and the camera follows the mission.
+and a circular attitude indicator. Its green line follows the booster body,
+its orange line points down along the nozzle and shows gimbal deflection
+relative to the body, and the dashed vertical line is the upright reference.
+The left HUD reports horizontal speed relative to the rotating surface. Pads
+drift eastward during flight, and the camera follows the mission.
 
 ## Vehicle and model assumptions
 
@@ -69,8 +76,9 @@ At this latitude the model's eastward ground speed is approximately
 These are approximate publicly reported vehicle-class values. Simplifications
 include a flat tangent-plane world, constant local gravity, an exponential
 atmosphere, fixed aerodynamic coefficients, no wind, and no aerodynamic
-lift. The atmosphere is assumed to co-rotate with Earth. Earth curvature,
-Coriolis acceleration, latitude variation, terrain, engine minimum throttle,
+lift. The atmosphere is assumed to co-rotate with Earth. Full Earth curvature
+and Coriolis acceleration, latitude variation, terrain beyond the
+launch/landing pad decks, engine minimum throttle,
 engine-out behavior, staging, and the actual boostback/entry/landing-burn
 sequence are not modeled.
 
@@ -93,15 +101,35 @@ x_{\mathrm{LZ}}(t)
 = x_{\mathrm{LZ},0} + v_{\mathrm{ground}}t
 $$
 
-The booster begins with the ground's eastward velocity, so it does not
-instantaneously lose the motion it had while attached to Earth. The landing
-controller targets the LZ's current position and regulates horizontal
-velocity relative to the surface:
+The booster begins at the launch site's position with the ground's eastward
+inertial velocity, so it does not instantaneously lose the motion it had while
+resting on Earth. This initial velocity is sometimes mistaken for a continuing
+"ground lock," but there is no tether or position constraint in flight: after
+launch the rocket's horizontal position and velocity are integrated normally.
+The pads continue translating eastward independently, and the landing
+controller targets the LZ's current position and regulates horizontal velocity
+relative to the surface:
 
 $$
 v_{x,\mathrm{relative}}
 = v_{x,\mathrm{rocket}} - v_{\mathrm{ground}}
 $$
+
+In practice, the initial ground speed is about 408 m/s east. A booster would
+otherwise appear to have that speed relative to a non-rotating inertial frame
+even while motionless on the pad. Both pad coordinates use the same constant
+speed, so their separation does not change; after 65 seconds they have shifted
+about 26.5 km in the inertial scene. The simulation also uses surface-relative
+speed for landing checks and co-rotating air speed for drag. A small
+horizontal-acceleration correction approximates angular-momentum conservation
+as altitude changes, but this is not a full rotating-Earth or orbital model.
+
+On contact, the booster rests on the local surface: ordinary terrain is at
+zero altitude, while either pad deck is modeled 2 m above it. This prevents
+the vehicle from passing through a pad and is separate from the initial
+eastward-velocity treatment. Pausing or reaching a terminal state also pauses
+the simulation clock, so the pads stop moving on screen until the simulation
+resumes; that is a frozen clock, not a force holding the rocket to the ground.
 
 At altitude \(h\), the co-rotating atmosphere's eastward speed includes the
 larger radius:

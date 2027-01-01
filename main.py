@@ -312,8 +312,12 @@ class RocketApp:
             0, ground_y, width, height, fill="#14251f", outline=""
         )
         canvas.create_line(0, ground_y, width, ground_y, fill="#52715b", width=2)
-        self._draw_pad(canvas, screen_x(sim.launch_pad_x), ground_y, "LAUNCH")
-        self._draw_pad(canvas, screen_x(sim.landing_pad_x), ground_y, "TARGET")
+        self._draw_pad(
+            canvas, screen_x(sim.launch_pad_x), ground_y, "LAUNCH", scale
+        )
+        self._draw_pad(
+            canvas, screen_x(sim.landing_pad_x), ground_y, "TARGET", scale
+        )
         target_line_y = screen_y(sim.ascent_target_altitude)
         if target_line_y > 20.0:
             canvas.create_line(
@@ -343,7 +347,15 @@ class RocketApp:
                 sprite_length / 2.0 * abs(math.cos(rocket.angle))
                 + sprite_width / 2.0 * abs(math.sin(rocket.angle))
             )
-            sprite_y = screen_y(sim.altitude) - sprite_half_height
+            bottom_y = screen_y(sim.altitude)
+            if (
+                sim.phase in ("LANDED", "CRASHED")
+                and sim.touchdown_surface_height
+            ):
+                bottom_y = ground_y - max(
+                    4.0, sim.touchdown_surface_height * scale
+                )
+            sprite_y = bottom_y - sprite_half_height
             self._draw_rocket(
                 canvas, screen_x(rocket.x), sprite_y, rocket.angle,
                 rocket.nozzle_angle, sim.engine_on, sprite_length,
@@ -384,10 +396,17 @@ class RocketApp:
         return max(58.0, min(165.0, RocketSimulation.BOOSTER_LENGTH * scale))
 
     @staticmethod
-    def _draw_pad(canvas: tk.Canvas, x: float, y: float, label: str) -> None:
-        canvas.create_line(x - 24, y - 4, x + 24, y - 4, fill="#a9bac5", width=4)
-        canvas.create_line(x - 16, y - 4, x - 16, y - 14, fill="#8195a3", width=2)
-        canvas.create_line(x + 16, y - 4, x + 16, y - 14, fill="#8195a3", width=2)
+    def _draw_pad(
+        canvas: tk.Canvas, x: float, y: float, label: str, scale: float
+    ) -> None:
+        deck_y = y - max(
+            4.0, RocketSimulation.PAD_DECK_HEIGHT * scale
+        )
+        canvas.create_line(
+            x - 24, deck_y, x + 24, deck_y, fill="#a9bac5", width=4
+        )
+        canvas.create_line(x - 16, deck_y, x - 16, y, fill="#8195a3", width=2)
+        canvas.create_line(x + 16, deck_y, x + 16, y, fill="#8195a3", width=2)
         color = ACCENT if label == "TARGET" else "#c6d2d9"
         canvas.create_text(
             x, y + 14, text=label, fill=color, font=("Segoe UI", 8, "bold"),
@@ -656,15 +675,28 @@ class RocketApp:
             attitude_center_y - math.cos(sim.rocket.angle) * body_line_length,
             fill=ACCENT, width=4, capstyle=tk.ROUND,
         )
+        nozzle_axis_angle = sim.rocket.angle + sim.rocket.nozzle_angle
+        nozzle_line_length = radius * 0.62
+        canvas.create_line(
+            attitude_center_x, attitude_center_y,
+            attitude_center_x - math.sin(nozzle_axis_angle) * nozzle_line_length,
+            attitude_center_y + math.cos(nozzle_axis_angle) * nozzle_line_length,
+            fill="#ffad5c", width=2, capstyle=tk.ROUND,
+        )
         canvas.create_oval(
             attitude_center_x - 3, attitude_center_y - 3,
             attitude_center_x + 3, attitude_center_y + 3,
             fill=TEXT, outline="",
         )
         canvas.create_text(
-            attitude_center_x, attitude_center_y + radius + 15,
-            text=f"{math.degrees(sim.rocket.angle):+.1f} deg",
-            fill=TEXT, font=("Consolas", 9, "bold"),
+            attitude_center_x, attitude_center_y + radius + 10,
+            text=f"BODY {math.degrees(sim.rocket.angle):+.1f} deg",
+            fill=TEXT, font=("Consolas", 8, "bold"),
+        )
+        canvas.create_text(
+            attitude_center_x, attitude_center_y + radius + 25,
+            text=f"NOZZLE {math.degrees(sim.rocket.nozzle_angle):+.1f} deg",
+            fill=TEXT, font=("Consolas", 8, "bold"),
         )
 
     @staticmethod
