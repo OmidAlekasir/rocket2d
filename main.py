@@ -24,6 +24,9 @@ class RocketApp:
         self.last_frame = time.perf_counter()
         self.sim_rate = tk.DoubleVar(value=1.0)
         self.ascent_target_km = tk.DoubleVar(value=10.0)
+        self.skip_ascent = tk.BooleanVar(value=True)
+        self.skip_ascent_label = tk.StringVar()
+        self.ascent_altitude_label = tk.StringVar()
         self.site_mode: str | None = None
 
         root.title("RETURN | Automatic Booster Flight Sandbox")
@@ -42,22 +45,22 @@ class RocketApp:
             bg=BACKGROUND, fg=TEXT, font=("Segoe UI", 10, "bold"),
         ).pack(side="left", pady=(5, 0))
         tk.Label(
-            header, text="AUTO ALTITUDE ASCENT  /  AUTO LZ RECOVERY",
+            header, text="OPTIONAL ASCENT  /  AUTO LZ RECOVERY",
             bg=BACKGROUND, fg=MUTED, font=("Segoe UI", 9),
         ).pack(side="right", pady=(7, 0))
 
         site_bar = tk.Frame(root, bg=BACKGROUND, padx=16, pady=5)
         site_bar.pack(fill="x")
         self.launch_site_button = self._button(
-            site_bar, "PLACE LAUNCH PAD", lambda: self._choose_site_mode("launch")
+            site_bar, "LAUNCH PAD", lambda: self._choose_site_mode("launch")
         )
         self.launch_site_button.pack(side="left", padx=(0, 7))
         self.landing_site_button = self._button(
-            site_bar, "PLACE LANDING PAD", lambda: self._choose_site_mode("landing")
+            site_bar, "LANDING PAD", lambda: self._choose_site_mode("landing")
         )
         self.landing_site_button.pack(side="left", padx=(0, 12))
         tk.Label(
-            site_bar, text="Choose a site, then click anywhere in the flight view.",
+            site_bar, text="Select a pad, then click the view.",
             bg=BACKGROUND, fg=MUTED, font=("Segoe UI", 9),
         ).pack(side="left")
         tk.Label(
@@ -75,6 +78,30 @@ class RocketApp:
             site_bar, text="km", bg=BACKGROUND, fg=MUTED,
             font=("Segoe UI", 9),
         ).pack(side="left", padx=(4, 0))
+        tk.Label(
+            site_bar, textvariable=self.ascent_altitude_label,
+            bg=BACKGROUND, fg=ACCENT, font=("Segoe UI", 8, "bold"),
+        ).pack(side="left", padx=(10, 5))
+        self.skip_ascent_toggle = tk.Checkbutton(
+            site_bar,
+            textvariable=self.skip_ascent_label,
+            variable=self.skip_ascent,
+            command=self._update_skip_ascent_labels,
+            indicatoron=False,
+            bg="#163b32",
+            fg=ACCENT,
+            activebackground="#245845",
+            activeforeground=TEXT,
+            selectcolor="#163b32",
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=6,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+        )
+        self.skip_ascent_toggle.pack(side="right")
+        self._update_skip_ascent_labels()
 
         self.canvas = tk.Canvas(
             root, bg="#0b1727", highlightthickness=0, height=540,
@@ -131,6 +158,21 @@ class RocketApp:
             font=("Segoe UI", 8, "bold"), cursor="hand2",
         )
 
+    def _update_skip_ascent_labels(self) -> None:
+        skipping = self.skip_ascent.get()
+        self.skip_ascent_label.set(
+            "SKIP ASCENT: ON" if skipping else "SKIP ASCENT: OFF"
+        )
+        self.ascent_altitude_label.set(
+            "LANDING START" if skipping else "ASCENT TARGET"
+        )
+        if hasattr(self, "skip_ascent_toggle"):
+            color = "#163b32" if skipping else PANEL
+            foreground = ACCENT if skipping else TEXT
+            self.skip_ascent_toggle.configure(
+                bg=color, selectcolor=color, fg=foreground,
+            )
+
     def _choose_site_mode(self, mode: str) -> None:
         if self.simulation.phase not in ("READY", "LANDED", "CRASHED"):
             return
@@ -155,12 +197,13 @@ class RocketApp:
         scale, camera_x, _ground_y = self._camera(width, height)
         clicked_world_x = (event.x - width / 2.0) / scale + camera_x
         sim = self.simulation
+        reference_x = clicked_world_x - sim.GROUND_ROTATION_SPEED * sim.elapsed
         if self.site_mode == "launch":
-            sim.set_sites(clicked_world_x, sim.landing_x)
+            sim.set_sites(reference_x, sim.landing_x)
         else:
-            sim.set_sites(sim.launch_x, clicked_world_x)
+            sim.set_sites(sim.launch_x, reference_x)
         label = "Launch pad" if self.site_mode == "launch" else "Landing pad"
-        self.status_var.set(f"{label} placed at {clicked_world_x:+,.0f} m.")
+        self.status_var.set(f"{label} placed at {reference_x:+,.0f} m.")
         self.site_mode = None
         self.canvas.configure(cursor="")
         self._update_site_buttons()
@@ -172,7 +215,7 @@ class RocketApp:
         except (ValueError, tk.TclError):
             self.status_var.set("Enter an ascent target from 1 to 100 km.")
             return
-        if self.simulation.launch():
+        if self.simulation.launch(skip_ascent=self.skip_ascent.get()):
             self.running = True
             self.site_mode = None
             self.canvas.configure(cursor="")
@@ -217,7 +260,7 @@ class RocketApp:
     def _camera(self, width: int, height: int) -> tuple[float, float, float]:
         sim = self.simulation
         rocket = sim.rocket
-        points = [sim.launch_x, sim.landing_x]
+        points = [sim.launch_pad_x, sim.landing_pad_x]
         if sim.phase in (*RocketSimulation.ACTIVE_PHASES, "LANDED", "CRASHED"):
             points.append(rocket.x)
         min_x, max_x = min(points), max(points)
@@ -269,8 +312,8 @@ class RocketApp:
             0, ground_y, width, height, fill="#14251f", outline=""
         )
         canvas.create_line(0, ground_y, width, ground_y, fill="#52715b", width=2)
-        self._draw_pad(canvas, screen_x(sim.launch_x), ground_y, "LAUNCH")
-        self._draw_pad(canvas, screen_x(sim.landing_x), ground_y, "TARGET")
+        self._draw_pad(canvas, screen_x(sim.launch_pad_x), ground_y, "LAUNCH")
+        self._draw_pad(canvas, screen_x(sim.landing_pad_x), ground_y, "TARGET")
         target_line_y = screen_y(sim.ascent_target_altitude)
         if target_line_y > 20.0:
             canvas.create_line(
@@ -279,7 +322,7 @@ class RocketApp:
             )
             canvas.create_text(
                 width - 12, target_line_y - 9,
-                text=f"ASCENT SETPOINT  {sim.ascent_target_altitude / 1_000:.1f} km",
+                text=f"APOGEE TARGET  {sim.ascent_target_altitude / 1_000:.1f} km",
                 fill="#e0bd79", anchor="e", font=("Segoe UI", 8, "bold"),
             )
 
@@ -310,12 +353,12 @@ class RocketApp:
         elif sim.phase == "READY":
             length = self._sprite_length(scale)
             self._draw_rocket(
-                canvas, screen_x(sim.launch_x), ground_y - length / 2.0,
+                canvas, screen_x(sim.launch_pad_x), ground_y - length / 2.0,
                 0.0, 0.0, False, length,
                 max(11.0, min(30.0, 3.7 * scale)), 0.0,
             )
 
-        self._draw_hud(canvas, width)
+        self._draw_hud(canvas, width, height)
         active = sim.phase in RocketSimulation.ACTIVE_PHASES
         site_ready = sim.phase in ("READY", "LANDED", "CRASHED")
         self.launch_button.configure(
@@ -325,6 +368,7 @@ class RocketApp:
         for button in (self.launch_site_button, self.landing_site_button):
             button.configure(state="normal" if site_ready else "disabled")
         self.ascent_target_input.configure(state="normal" if site_ready else "disabled")
+        self.skip_ascent_toggle.configure(state="normal" if site_ready else "disabled")
         if self.site_mode is not None:
             self.status_var.set(
                 f"Click the flight view to place the {self.site_mode} pad."
@@ -468,16 +512,19 @@ class RocketApp:
         )
         canvas.create_line(*nozzle_pivot, *nozzle_tip, fill=ACCENT, width=2)
 
-    def _draw_hud(self, canvas: tk.Canvas, width: int) -> None:
+    def _draw_hud(self, canvas: tk.Canvas, width: int, height: int) -> None:
         sim = self.simulation
         rocket = sim.rocket
         box_x, box_y = 15, 15
         rows = [
             ("PHASE", sim.phase),
             ("ALTITUDE", f"{sim.altitude:,.0f} m"),
-            ("ASCENT TARGET", f"{sim.ascent_target_altitude / 1_000:.1f} km"),
+            (
+                "LANDING START" if self.skip_ascent.get() else "APOGEE TARGET",
+                f"{sim.ascent_target_altitude / 1_000:.1f} km",
+            ),
             ("VERTICAL SPEED", f"{rocket.vy:+,.1f} m/s"),
-            ("HORIZONTAL SPEED", f"{rocket.vx:+,.1f} m/s"),
+            ("HORIZONTAL SPEED", f"{sim.relative_vx:+,.1f} m/s"),
             ("ATTITUDE", f"{math.degrees(rocket.angle):+.2f} deg"),
             ("FUEL", f"{rocket.fuel / sim.FUEL_CAPACITY * 100:,.1f}%"),
             (
@@ -506,8 +553,118 @@ class RocketApp:
             )
         canvas.create_text(
             width - 15, 19,
-            text=f"LAUNCH {sim.launch_x:+,.0f} m     TARGET {sim.landing_x:+,.0f} m",
+            text=(
+                "EARTH ROTATION: PADS "
+                f"+{sim.GROUND_ROTATION_SPEED * sim.elapsed / 1_000:,.1f} km EAST"
+            ),
+            fill=ACCENT, anchor="ne", font=("Consolas", 9, "bold"),
+        )
+        canvas.create_text(
+            width - 15, 36,
+            text=f"LAUNCH {sim.launch_pad_x:+,.0f} m     TARGET {sim.landing_pad_x:+,.0f} m",
             fill=TEXT, anchor="ne", font=("Consolas", 9),
+        )
+        self._draw_instrument_sidebar(canvas, width, height)
+
+    def _draw_instrument_sidebar(
+        self, canvas: tk.Canvas, width: int, height: int
+    ) -> None:
+        sim = self.simulation
+        panel_x = width - 188
+        panel_y = 52
+        panel_width = 172
+        panel_height = min(390, max(345, height - 90))
+        panel_bottom = min(height - 16, panel_y + panel_height)
+        canvas.create_rectangle(
+            panel_x, panel_y, panel_x + panel_width, panel_bottom,
+            fill="#0b1727", outline="#34475a", width=1,
+        )
+        canvas.create_text(
+            panel_x + 14, panel_y + 18, text="FLIGHT SYSTEMS",
+            fill=TEXT, anchor="w", font=("Segoe UI", 8, "bold"),
+        )
+        canvas.create_line(
+            panel_x + 12, panel_y + 34, panel_x + panel_width - 12,
+            panel_y + 34, fill="#34475a",
+        )
+
+        gauge_top = panel_y + 57
+        gauge_bottom = panel_y + 193
+        thrust_fraction = (
+            0.0 if sim.available_thrust <= 0.0
+            else min(1.0, max(0.0, sim.rocket.thrust / sim.available_thrust))
+        )
+        gauges = (
+            (
+                "THRUST", thrust_fraction, f"{thrust_fraction * 100:.0f}%",
+                "#ffad5c",
+            ),
+            (
+                "FUEL", sim.rocket.fuel / sim.FUEL_CAPACITY,
+                f"{sim.rocket.fuel / sim.FUEL_CAPACITY * 100:.0f}%",
+                ACCENT,
+            ),
+        )
+        for index, (label, fraction, value, color) in enumerate(gauges):
+            center_x = panel_x + 49 + index * 75
+            bar_top = gauge_top + 20
+            bar_bottom = gauge_bottom - 17
+            bar_width = 27
+            fraction = min(1.0, max(0.0, fraction))
+            fill_top = bar_bottom - (bar_bottom - bar_top) * fraction
+            canvas.create_text(
+                center_x, gauge_top, text=label, fill=MUTED,
+                font=("Segoe UI", 7, "bold"),
+            )
+            canvas.create_rectangle(
+                center_x - bar_width / 2, bar_top,
+                center_x + bar_width / 2, bar_bottom,
+                fill="#14253a", outline="#3d5267",
+            )
+            if fraction > 0.0:
+                canvas.create_rectangle(
+                    center_x - bar_width / 2 + 2, fill_top,
+                    center_x + bar_width / 2 - 2, bar_bottom - 2,
+                    fill=color, outline="",
+                )
+            canvas.create_text(
+                center_x, gauge_bottom, text=value, fill=TEXT,
+                font=("Consolas", 8, "bold"),
+            )
+
+        attitude_center_x = panel_x + panel_width / 2
+        attitude_center_y = panel_y + 285
+        radius = 52
+        canvas.create_text(
+            attitude_center_x, panel_y + 220, text="BODY ATTITUDE",
+            fill=MUTED, font=("Segoe UI", 7, "bold"),
+        )
+        canvas.create_oval(
+            attitude_center_x - radius, attitude_center_y - radius,
+            attitude_center_x + radius, attitude_center_y + radius,
+            fill="#101f31", outline="#52718a", width=2,
+        )
+        canvas.create_line(
+            attitude_center_x, attitude_center_y - radius + 8,
+            attitude_center_x, attitude_center_y + radius - 8,
+            fill="#3b5267", dash=(3, 4),
+        )
+        body_line_length = radius * 0.78
+        canvas.create_line(
+            attitude_center_x, attitude_center_y,
+            attitude_center_x + math.sin(sim.rocket.angle) * body_line_length,
+            attitude_center_y - math.cos(sim.rocket.angle) * body_line_length,
+            fill=ACCENT, width=4, capstyle=tk.ROUND,
+        )
+        canvas.create_oval(
+            attitude_center_x - 3, attitude_center_y - 3,
+            attitude_center_x + 3, attitude_center_y + 3,
+            fill=TEXT, outline="",
+        )
+        canvas.create_text(
+            attitude_center_x, attitude_center_y + radius + 15,
+            text=f"{math.degrees(sim.rocket.angle):+.1f} deg",
+            fill=TEXT, font=("Consolas", 9, "bold"),
         )
 
     @staticmethod

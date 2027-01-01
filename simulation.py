@@ -83,6 +83,12 @@ class RocketSimulation:
     SEA_LEVEL_DENSITY = 1.225
     SEA_LEVEL_PRESSURE = 101_325.0
     SCALE_HEIGHT = 8_500.0
+    EARTH_RADIUS = 6_371_000.0
+    EARTH_ROTATION_RATE = 7.2921159e-5
+    SITE_LATITUDE = math.radians(28.5)
+    GROUND_ROTATION_SPEED = (
+        EARTH_ROTATION_RATE * EARTH_RADIUS * math.cos(SITE_LATITUDE)
+    )
 
     BOOSTER_LENGTH = 70.0
     BOOSTER_DIAMETER = 3.7
@@ -109,6 +115,11 @@ class RocketSimulation:
     SAFE_TOUCHDOWN_HORIZONTAL_SPEED = 5.0
     SAFE_TOUCHDOWN_ANGLE = math.radians(8.0)
     SAFE_TOUCHDOWN_ANGULAR_RATE = math.radians(5.0)
+    MAX_LANDING_DESCENT_SPEED = 80.0
+    LANDING_DECELERATION = 3.0
+    ASCENT_ALTITUDE_TOLERANCE = 50.0
+    ASCENT_APOGEE_MARGIN = 0.0
+    MAX_LANDING_TILT = math.radians(45.0)
     MAX_STEP = 0.01
     MAX_FRAME_STEP = 0.25
     MIN_ASCENT_ALTITUDE = 1_000.0
@@ -137,7 +148,7 @@ class RocketSimulation:
 
     def _reset_controllers(self) -> None:
         self.horizontal_pid = PIDController(
-            kp=0.0025, ki=0.000005, kd=0.15,
+            kp=0.0035, ki=0.000005, kd=0.15,
             output_min=-12.0, output_max=12.0, integral_limit=20_000.0,
         )
         self.vertical_pid = PIDController(
@@ -145,7 +156,7 @@ class RocketSimulation:
             output_min=-9.5, output_max=25.0, integral_limit=300.0,
         )
         self.attitude_pid = PIDController(
-            kp=2.5, ki=0.0, kd=2.5,
+            kp=2.5, ki=0.0, kd=3.5,
             output_min=-0.8, output_max=0.8,
         )
 
@@ -155,7 +166,37 @@ class RocketSimulation:
 
     @property
     def speed(self) -> float:
-        return math.hypot(self.rocket.vx, self.rocket.vy)
+        return math.hypot(self.air_relative_vx, self.rocket.vy)
+
+    @property
+    def available_thrust(self) -> float:
+        _density, pressure = self.atmosphere(self.altitude)
+        pressure_fraction = pressure / self.SEA_LEVEL_PRESSURE
+        return self.VACUUM_THRUST - (
+            self.VACUUM_THRUST - self.SEA_LEVEL_THRUST
+        ) * pressure_fraction
+
+    @property
+    def relative_vx(self) -> float:
+        return self.rocket.vx - self.GROUND_ROTATION_SPEED
+
+    @property
+    def air_relative_vx(self) -> float:
+        altitude = max(self.altitude, 0.0)
+        air_rotation_speed = (
+            self.EARTH_ROTATION_RATE
+            * (self.EARTH_RADIUS + altitude)
+            * math.cos(self.SITE_LATITUDE)
+        )
+        return self.rocket.vx - air_rotation_speed
+
+    @property
+    def launch_pad_x(self) -> float:
+        return self.launch_x + self.GROUND_ROTATION_SPEED * self.elapsed
+
+    @property
+    def landing_pad_x(self) -> float:
+        return self.landing_x + self.GROUND_ROTATION_SPEED * self.elapsed
 
     @property
     def altitude(self) -> float:
@@ -215,12 +256,15 @@ class RocketSimulation:
     def throttle_percent(self) -> float:
         return self.rocket.throttle * 100.0
 
-    def launch(self) -> bool:
+    def launch(self, skip_ascent: bool = False) -> bool:
         if self.phase not in ("READY", "LANDED", "CRASHED"):
             return False
         self.rocket = Rocket(
-            x=self.launch_x, y=self.BOOSTER_LENGTH / 2.0,
-            fuel=self.FUEL_CAPACITY, throttle=1.0,
+            x=self.launch_x,
+            y=self.BOOSTER_LENGTH / 2.0,
+            vx=self.GROUND_ROTATION_SPEED,
+            fuel=self.FUEL_CAPACITY,
+            throttle=1.0,
         )
         self.phase = "AUTO ASCENT"
         self.elapsed = 0.0
@@ -237,6 +281,14 @@ class RocketSimulation:
         self.touchdown_angular_rate = None
         self.trail = [(self.launch_x, 0.0)]
         self._trail_time = 0.0
+        if skip_ascent:
+            while self.phase == "AUTO ASCENT":
+                self._step_once(self.MAX_STEP)
+            if self.phase == "AUTO LANDING":
+                self.message = (
+                    "Ascent visually skipped. PID landing controller engaged "
+                    f"at {self.altitude / 1_000:.1f} km."
+                )
         return True
 
     def reset(self) -> None:
@@ -269,12 +321,17 @@ class RocketSimulation:
         self.elapsed += dt
         self.max_altitude = max(self.max_altitude, self.altitude)
 
-        if self.phase == "AUTO ASCENT" and self.altitude >= self.ascent_target_altitude:
+        if (
+            self.phase == "AUTO ASCENT"
+            and rocket.vy <= 0.0
+            and self.altitude >= (
+                self.ascent_target_altitude - self.ASCENT_ALTITUDE_TOLERANCE
+            )
+        ):
             self.phase = "AUTO LANDING"
-            self.message = "Ascent target reached. Automatic PID landing controller engaged."
+            self.message = "Ascent apogee reached. Automatic PID landing controller engaged."
         if self.phase == "AUTO ASCENT":
-            rocket.throttle = 1.0
-            rocket.nozzle_command = 0.0
+            self._update_ascent_controller()
         elif self.phase == "AUTO LANDING":
             self._update_landing_controller(dt)
         if rocket.fuel <= 0.0:
@@ -312,8 +369,12 @@ class RocketSimulation:
         body_y = math.cos(rocket.angle)
         side_x = math.cos(rocket.angle)
         side_y = -math.sin(rocket.angle)
-        axial_speed = rocket.vx * body_x + rocket.vy * body_y
-        side_speed = rocket.vx * side_x + rocket.vy * side_y
+        axial_speed = (
+            self.air_relative_vx * body_x + rocket.vy * body_y
+        )
+        side_speed = (
+            self.air_relative_vx * side_x + rocket.vy * side_y
+        )
 
         axial_force = (
             -0.5 * rho * self.AXIAL_DRAG_COEFFICIENT * self.FRONT_AREA
@@ -327,7 +388,9 @@ class RocketSimulation:
         ax = (
             thrust * math.sin(rocket.angle + rocket.nozzle_angle)
             + body_x * axial_force + side_x * side_force
-        ) / average_mass
+        ) / average_mass - (
+            rocket.vx * rocket.vy / (self.EARTH_RADIUS + self.altitude)
+        )
         ay = (
             thrust * math.cos(rocket.angle + rocket.nozzle_angle)
             + body_y * axial_force + side_y * side_force
@@ -372,14 +435,14 @@ class RocketSimulation:
         rocket.throttle = 0.0
         rocket.nozzle_command = 0.0
         self.touchdown_x = rocket.x
-        self.touchdown_vx = rocket.vx
+        self.touchdown_vx = self.relative_vx
         self.touchdown_vy = rocket.vy
         self.touchdown_angle = rocket.angle
         self.touchdown_angular_rate = rocket.angular_rate
         rocket.thrust = 0.0
         self.recovery_success = (
-            abs(rocket.x - self.landing_x) <= self.PAD_RADIUS
-            and abs(rocket.vx) <= self.SAFE_TOUCHDOWN_HORIZONTAL_SPEED
+            abs(rocket.x - self.landing_pad_x) <= self.PAD_RADIUS
+            and abs(self.relative_vx) <= self.SAFE_TOUCHDOWN_HORIZONTAL_SPEED
             and abs(rocket.vy) <= self.SAFE_TOUCHDOWN_SPEED
             and abs(self._wrap_angle(rocket.angle)) <= self.SAFE_TOUCHDOWN_ANGLE
             and abs(rocket.angular_rate) <= self.SAFE_TOUCHDOWN_ANGULAR_RATE
@@ -395,10 +458,12 @@ class RocketSimulation:
         rocket = self.rocket
         altitude = self.altitude
         target_vertical_speed = -min(
-            100.0, math.sqrt(2.0 * 5.0 * max(altitude, 0.0))
+            self.MAX_LANDING_DESCENT_SPEED,
+            math.sqrt(2.0 * self.LANDING_DECELERATION * max(altitude, 0.0)),
         )
         horizontal_acceleration = self.horizontal_pid.update(
-            self.landing_x, rocket.x, dt, measurement_rate=rocket.vx
+            self.landing_pad_x, rocket.x, dt,
+            measurement_rate=self.relative_vx,
         )
         vertical_acceleration = self.vertical_pid.update(
             target_vertical_speed, rocket.vy, dt
@@ -415,15 +480,15 @@ class RocketSimulation:
             desired_angle = 0.0
         else:
             desired_angle = math.atan2(thrust_x, thrust_y)
+        upright_blend = min(1.0, max(0.0, altitude / 2_000.0))
+        landing_tilt_limit = math.radians(
+            4.0 + (math.degrees(self.MAX_LANDING_TILT) - 4.0) * upright_blend
+        )
         desired_angle = max(
-            -math.radians(70.0), min(math.radians(70.0), desired_angle)
+            -landing_tilt_limit, min(landing_tilt_limit, desired_angle)
         )
 
-        rho, pressure = self.atmosphere(altitude)
-        pressure_fraction = pressure / self.SEA_LEVEL_PRESSURE
-        max_thrust = self.VACUUM_THRUST - (
-            self.VACUUM_THRUST - self.SEA_LEVEL_THRUST
-        ) * pressure_fraction
+        max_thrust = self.available_thrust
         max_acceleration = max_thrust / self.mass
         rocket.throttle = max(
             0.0,
@@ -446,6 +511,19 @@ class RocketSimulation:
             rocket.nozzle_command = math.asin(sin_gimbal)
         else:
             rocket.nozzle_command = 0.0
+
+    def _update_ascent_controller(self) -> None:
+        rocket = self.rocket
+        estimated_apogee = self.altitude + (
+            max(rocket.vy, 0.0) ** 2 / (2.0 * self.GRAVITY)
+        )
+        rocket.throttle = (
+            1.0
+            if estimated_apogee
+            < self.ascent_target_altitude - self.ASCENT_APOGEE_MARGIN
+            else 0.0
+        )
+        rocket.nozzle_command = 0.0
 
     @classmethod
     def atmosphere(cls, altitude: float) -> tuple[float, float]:
