@@ -8,9 +8,13 @@ vehicle model.
 
 ## Screenshots
 
-| Starting point | Mid-flight |
-| --- | --- |
-| ![Simulation at the starting point](screenshots/starting-point.png) | ![Rocket ascending mid-flight](screenshots/rocket-midflight.png) |
+### Starting point
+
+![Simulation at the starting point](screenshots/starting-point.png)
+
+### Mid-air during automatic landing
+
+![Rocket descending during the automatic landing phase](screenshots/rocket-midflight.png)
 
 ## Run
 
